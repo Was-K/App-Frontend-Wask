@@ -1,88 +1,76 @@
 # CLAUDE.md — App-Frontend-Wask (Móvil / Flutter)
 
-> Contexto para asistentes de IA. App móvil del **CLIENTE final** (`CUSTOMER`).
-> Consume `API-Wask` (ver su `CLAUDE.md` para el contrato de API completo).
+> Contexto para asistentes de IA. App móvil de **clientes** (`CUSTOMER`) y **repartidores** (`DELIVERY`).
+> Consume `API-Wask` (su `CLAUDE.md` es la fuente de verdad del contrato).
 
 ## Qué es
 
-App Flutter donde el **cliente** navega tiendas y productos (licores, etc.), arma un carrito,
-hace pedidos y hace seguimiento de entregas. Las tiendas y productos que ve provienen de lo que
-los proveedores publican en la web `Wask-Business-App`. Rol principal: `CUSTOMER`.
+Una sola app con dos experiencias según el rol del usuario que inicia sesión:
+- **Cliente**: ve licorerías abiertas y sus productos, arma un carrito (de UNA tienda), pide con pago
+  contra entrega y sigue el pedido en tiempo real (historial de estados, datos del repartidor).
+- **Repartidor**: ve pedidos disponibles (aceptados por la tienda y sin repartidor), los acepta,
+  marca "recogido" y "entregado", llama/WhatsApp al cliente o a la tienda y abre la dirección en Maps.
+- ADMIN y BUSINESS_OWNER no entran aquí (se les indica usar el portal web).
 
 ## Stack
 
-- Flutter (Dart SDK ^3.5.3), Material, tema oscuro (`WaskTheme.darkTheme`)
-- Estado: **provider** (`ChangeNotifierProvider`)
-- Red: paquete `http`
-- `shared_preferences` (tokens), `google_maps_flutter` + `location` (mapa/tracking)
-- `firebase_auth` + `cloud_firestore` (presentes en deps; verificar uso real)
+- Flutter 3.24 (Dart ^3.5.3), Material 3, tema oscuro (`WaskTheme.darkTheme`)
+- Estado: `provider` · Red: `http` · Sesión/direcciones: `shared_preferences` · `url_launcher` (tel, WhatsApp, Maps)
+- Sin Firebase ni Google Maps SDK (se quitaron: no se usaban).
 
 ## Comandos
 
 ```bash
 flutter pub get
-flutter run
-# Config vía --dart-define:
-flutter run --dart-define=API_BASE_URL=http://10.0.2.2:3000/api/v1
+flutter run                                                     # emulador Android → http://10.0.2.2:3000/api/v1
+flutter run --dart-define=API_BASE_URL=http://192.168.1.20:3000/api/v1   # celular físico (IP de la PC)
+flutter analyze && flutter test
+flutter build apk --release --dart-define=API_BASE_URL=https://<api-produccion>/api/v1
 ```
-
-## Configuración de red
-
-- **`lib/core/config/app_config.dart`**: `API_BASE_URL` (default `http://10.0.2.2:3000/api/v1`
-  — `10.0.2.2` = localhost del host desde el emulador Android). `ENABLE_MOCKS`.
-- **`lib/core/network/api_client.dart`**: cliente `http` tipado con `parser`.
-  - Agrega `Authorization: Bearer` automáticamente.
-  - En 401 hace **un** refresh (`/auth/refresh-token`) y reintenta; si falla, limpia tokens y lanza `ApiException`.
-  - Desenvuelve `{ success, data }` y pasa `data` al `parser`. Timeout 20s.
-- **`lib/core/network/token_storage.dart`**: access/refresh en `shared_preferences`.
 
 ## Estructura
 
 ```
 lib/
-├── main.dart               # MultiProvider (AppState, Cart, Tracking) + rutas
+├── main.dart                     # providers + onGenerateRoute + RootGate (login | CustomerShell | DeliveryShell)
 ├── core/
-│   ├── config/app_config.dart
-│   ├── network/            # api_client, api_exception, token_storage
+│   ├── config/app_config.dart    # API_BASE_URL, delivery S/7 gratis desde S/80, distritos de cobertura
+│   ├── network/                  # api_client (Bearer, refresh 1 vez, onSessionExpired), token_storage
 │   ├── navigation/wask_routes.dart
-│   └── theme/wask_theme.dart
-└── features/               # cada feature: data/ (services), screens/, providers/, models/
-    ├── auth/    home/    shop/     products/  suppliers/  cart/
-    ├── checkout/ orders/ tracking/ logistics/ search/     address/
-    ├── account/ dashboard/ shared/ (models: app_models.dart)
+│   ├── theme/wask_theme.dart
+│   └── utils/format.dart         # money(), fechas, normalizePhone()
+└── features/
+    ├── auth/        login + registro ("Quiero pedir" / "Quiero repartir")
+    ├── customer/    customer_shell (tabs Inicio · Buscar · Pedidos · Cuenta + barra de carrito)
+    ├── home/        inicio: tiendas, categorías, grilla de productos
+    ├── shops/       shops_service (/business/shops) + shop_screen (catálogo por categoría)
+    ├── products/    products_service (solo lectura)
+    ├── shop/        cart_provider (una tienda), product_detail, product_widgets (card, grid, CartBar, addToCart)
+    ├── cart/ checkout/ address/ search/ account/ (incluye ProfileScreen → PATCH /users/me)
+    ├── orders/      orders_service (cliente + repartidor), lista y seguimiento (polling 15 s)
+    ├── delivery/    delivery_provider (polling 20 s), delivery_shell (Disponibles · Mis entregas · Cuenta), delivery_order_screen
+    └── shared/      models/app_models.dart, providers/app_state_provider.dart, widgets/common_widgets.dart
 ```
 
-Patrón por feature: `data/*_service.dart` (llama `ApiClient`) + `providers/` (estado) + `screens/` (UI).
+Archivos marcados `// OBSOLETO` (tracking/, logistics/, dashboard/, suppliers/, home/data/,
+shared/widgets/wask_bottom_nav.dart, auth/login_screen.dart) ya no se usan: se pueden borrar.
 
-## Contrato de API (resumen — ver CLAUDE.md del backend)
+## Contrato (resumen)
 
-Base: `/api/v1`. Envelope `{ success, data, timestamp }`. El backend usa `forbidNonWhitelisted`:
-**enviar SOLO los campos del DTO** o responde 400.
-
-Endpoints correctos: `/auth/login`, `/auth/refresh-token`, `/auth/logout`, `/auth/validate-session`,
-`/users/me`, `/products` (GET, CUSTOMER ve APPROVED+ACTIVE), `/orders` (POST/GET), `/orders/:id/status`,
-`/logistics/shipments*`.
-
-## Estado de conexión (corregido 2026-07)
-
-1. ✅ **Registro**: `auth_service.register()` llama `POST /auth/register-customer` con
-   `{firstName, lastName, email, password, phone?}`. La pantalla ya no pide "rol" (siempre CUSTOMER).
-2. ✅ **Tiendas**: `suppliers_service.dart` consume `GET /business/shops` y `GET /business/shops/:id`
-   (solo lectura). `Supplier.fromJson` es tolerante a la forma `Business` (`companyName`, `operationalStatus`).
-3. ✅ **Productos**: `products_service` es solo lectura (`getProducts`, `getProduct`) y filtra por `businessId`.
-   `Product.fromJson` puebla su `supplierId` interno desde el `businessId` del backend.
-4. ✅ **Pedidos**: `orders_service.createOrder` envía solo `businessId` (la tienda), `items`, `notes`,
-   `deliveryAddress`. En checkout el `businessId` sale de los items del carrito, no de `currentUser.companyId`.
-
-### Convención interna importante
-- En el móvil, el campo `supplierId` (Product, CartItem, checkout) representa el **`businessId`** de la tienda
-  del backend. Es solo nomenclatura local; al hablar con la API siempre se envía/lee como `businessId`.
-
-### Pendiente menor
-- El módulo `suppliers`/modelo `Supplier` conserva el nombre por compatibilidad; podría renombrarse a `shops`/`Business`.
+- Envelope `{ success, data }`; enviar SOLO campos del DTO (forbidNonWhitelisted).
+- Montos Decimal llegan como string → los modelos usan `_asDouble`.
+- Cliente: `/business/shops`, `/products?businessId=&q=`, `/products/:id`, `POST /orders`
+  {businessId, items, paymentMethod CASH|YAPE|PLIN|CARD_ON_DELIVERY, deliveryAddress, notes?},
+  `GET /orders`, `GET /orders/:id`, `POST /orders/:id/cancel` (solo PENDING), `PATCH /users/me`.
+- Repartidor: `GET /orders/delivery/available`, `POST /orders/:id/accept-delivery` (409 si otro lo tomó),
+  `POST /orders/:id/release-delivery`, `PATCH /orders/:id/status` {SHIPPED|DELIVERED}.
+- Registro: `/auth/register-customer` (activo) o `/auth/register-delivery` (PENDING hasta aprobación admin).
 
 ## Convenciones
 
-- Toda llamada de red pasa por `ApiClient` con un `parser` explícito (no `jsonDecode` suelto en screens).
-- Estado con `provider`. Servicios en `features/<x>/data/`.
-- Al cambiar un endpoint, verificar el path y los campos del DTO contra el `CLAUDE.md` del backend.
+- Toda llamada de red pasa por `ApiClient` con `parser` explícito; servicios en `features/<x>/data/`.
+- Los servicios se obtienen de `AppStateProvider` (`appState.ordersService`, etc.).
+- Errores para el usuario con `friendlyError(error)`; avisos con `showSnack(context, msg)`.
+- Las direcciones se guardan en el dispositivo por usuario (`wask_addresses_<userId>`); la API recibe el texto.
+- Android: el `AndroidManifest` principal declara INTERNET (necesario en release) y `usesCleartextTraffic`
+  (para http en desarrollo; en producción usar https).

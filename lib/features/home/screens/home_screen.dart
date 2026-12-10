@@ -3,507 +3,335 @@ import 'package:provider/provider.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/navigation/wask_routes.dart';
-import '../../../core/network/api_exception.dart';
 import '../../../core/theme/wask_theme.dart';
-import '../../products/data/products_service.dart';
+import '../../../core/utils/format.dart';
 import '../../shared/models/app_models.dart';
 import '../../shared/providers/app_state_provider.dart';
-import '../../shared/widgets/wask_bottom_nav.dart';
-import '../../shop/providers/cart_provider.dart';
-import '../../suppliers/data/suppliers_service.dart';
-import '../data/mock_marketplace_data.dart';
+import '../../shared/widgets/common_widgets.dart';
+import '../../shop/widgets/product_widgets.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, required this.onOpenSearch});
+
+  final VoidCallback onOpenSearch;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  bool _isLoading = false;
-  String? _errorMessage;
+  List<Shop> _shops = <Shop>[];
   List<Product> _products = <Product>[];
-  List<Supplier> _suppliers = <Supplier>[];
-
-  late ProductsService _productsService;
-  late SuppliersService _suppliersService;
-
-  bool get _useMocks => AppConfig.enableMocks;
+  String? _category;
+  bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    final apiClient = context.read<AppStateProvider>().apiClient;
-    _productsService = ProductsService(apiClient: apiClient);
-    _suppliersService = SuppliersService(apiClient: apiClient);
-    if (!_useMocks) {
-      _loadData();
-    }
+    _load();
   }
 
-  Future<void> _loadData() async {
+  Future<void> _load() async {
+    final appState = context.read<AppStateProvider>();
     setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+      _loading = _products.isEmpty;
+      _error = null;
     });
     try {
       final results = await Future.wait([
-        _productsService.getProducts(),
-        _suppliersService.getSuppliers(),
+        appState.shopsService.getShops(),
+        appState.productsService.getProducts(),
       ]);
+      if (!mounted) return;
       setState(() {
-        _products = results[0] as List<Product>;
-        _suppliers = results[1] as List<Supplier>;
+        _shops = results[0] as List<Shop>;
+        _products = results[1] as List<Product>;
       });
     } catch (error) {
-      setState(() {
-        _errorMessage = _friendlyError(error);
-      });
+      if (mounted) setState(() => _error = friendlyError(error));
     } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
+      if (mounted) setState(() => _loading = false);
     }
   }
 
-  List<Product> get _effectiveProducts {
-    if (_useMocks) {
-      return marketplaceProducts
-          .map(
-            (product) => Product(
-              id: product.id,
-              name: product.name,
-              price: product.price,
-              category: product.category,
-              brand: product.brand,
-            ),
-          )
-          .toList();
-    }
-    return _products;
+  List<String> get _categories {
+    final set = <String>{for (final p in _products) if ((p.category ?? '').isNotEmpty) p.category!};
+    return set.toList()..sort();
   }
 
-  List<Supplier> get _effectiveSuppliers {
-    if (_useMocks) {
-      return marketplaceStores
-          .asMap()
-          .entries
-          .map(
-            (entry) => Supplier(
-              id: 'mock-${entry.key}',
-              name: entry.value.name,
-              status: 'ACTIVE',
-              isVerified: true,
-            ),
-          )
-          .toList();
-    }
-    return _suppliers;
-  }
+  List<Product> get _visibleProducts =>
+      _category == null ? _products : _products.where((p) => p.category == _category).toList();
 
   @override
   Widget build(BuildContext context) {
-    final cartCount = context.watch<CartProvider>().totalItems;
     final appState = context.watch<AppStateProvider>();
 
     return Scaffold(
-      bottomNavigationBar: const WaskBottomNav(currentRoute: WaskRoutes.home),
-      appBar: AppBar(
-        title: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => Navigator.pushNamed(context, WaskRoutes.account),
-          child: Text('Hola, ${appState.displayName}'),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                IconButton(
-                  onPressed: () =>
-                      Navigator.pushNamed(context, WaskRoutes.cart),
-                  icon: const Icon(Icons.shopping_cart_outlined),
-                ),
-                if (cartCount > 0)
-                  Positioned(
-                    right: 4,
-                    top: 6,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: const BoxDecoration(
-                        color: WaskColors.energyOrange,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Text(
-                        '$cartCount',
-                        style: const TextStyle(
-                            fontSize: 11, fontWeight: FontWeight.w700),
+      body: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: _load,
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _Header(appState: appState, onOpenSearch: widget.onOpenSearch)),
+              if (_loading)
+                const SliverFillRemaining(hasScrollBody: false, child: LoadingView(message: 'Cargando tiendas…'))
+              else if (_error != null)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: MessageView(
+                    icon: Icons.wifi_off_rounded,
+                    title: 'No pudimos cargar el catálogo',
+                    subtitle: _error,
+                    actionLabel: 'Reintentar',
+                    onAction: _load,
+                    isError: true,
+                  ),
+                )
+              else if (_shops.isEmpty && _products.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: MessageView(
+                    icon: Icons.storefront_rounded,
+                    title: 'Aún no hay tiendas abiertas',
+                    subtitle: 'Las licorerías aliadas aparecerán aquí. Desliza hacia abajo para actualizar.',
+                  ),
+                )
+              else ...[
+                const SliverToBoxAdapter(child: _PromoBanner()),
+                if (_shops.isNotEmpty) ...[
+                  const SliverToBoxAdapter(child: _SectionTitle('Licorerías aliadas')),
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: 132,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _shops.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 12),
+                        itemBuilder: (context, i) => _ShopCard(shop: _shops[i]),
                       ),
                     ),
                   ),
+                ],
+                const SliverToBoxAdapter(child: _SectionTitle('Productos')),
+                if (_categories.length > 1)
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: 44,
+                      child: ListView(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          _CategoryChip(label: 'Todos', selected: _category == null, onTap: () => setState(() => _category = null)),
+                          for (final c in _categories)
+                            _CategoryChip(label: c, selected: _category == c, onTap: () => setState(() => _category = c)),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                ProductSliverGrid(products: _visibleProducts),
+                const SliverToBoxAdapter(child: SizedBox(height: 24)),
               ],
-            ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: _buildBody(context, appState),
-      ),
-    );
-  }
-
-  Widget _buildBody(BuildContext context, AppStateProvider appState) {
-    if (!_useMocks && _isLoading) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    if (!_useMocks && _errorMessage != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _errorMessage!,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              ElevatedButton(
-                onPressed: _loadData,
-                child: const Text('Reintentar'),
-              ),
             ],
           ),
         ),
-      );
-    }
+      ),
+    );
+  }
+}
 
-    if (!_useMocks && _effectiveProducts.isEmpty) {
-      return const Center(
-        child: Text('No hay productos disponibles por ahora.'),
-      );
-    }
+class _Header extends StatelessWidget {
+  const _Header({required this.appState, required this.onOpenSearch});
 
-    return RefreshIndicator(
-      onRefresh: _useMocks ? () async {} : _loadData,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
+  final AppStateProvider appState;
+  final VoidCallback onOpenSearch;
+
+  @override
+  Widget build(BuildContext context) {
+    final address = appState.selectedAddress;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => Navigator.pushNamed(context, WaskRoutes.addressSelect),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: WaskColors.surface,
-                borderRadius: BorderRadius.circular(12),
-              ),
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => Navigator.pushNamed(context, WaskRoutes.addresses),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  const Icon(Icons.location_on_outlined,
-                      color: WaskColors.electricBlue),
-                  const SizedBox(width: 8),
-                  Expanded(
+                  Icon(Icons.location_on_rounded,
+                      color: address == null ? WaskColors.warning : WaskColors.energyOrange, size: 20),
+                  const SizedBox(width: 6),
+                  Flexible(
                     child: Text(
-                      appState.selectedAddress?.formatted ??
-                          'Selecciona una direccion de entrega',
-                      style: const TextStyle(fontSize: 13),
+                      address == null ? 'Agrega tu dirección de entrega' : '${address.label} · ${address.street}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
-                  const Icon(Icons.expand_more_rounded),
+                  const Icon(Icons.keyboard_arrow_down_rounded),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          TextField(
-            readOnly: true,
-            onTap: () => Navigator.pushNamed(context, WaskRoutes.search),
-            decoration: const InputDecoration(
-              hintText: 'Buscar productos o marcas',
-              prefixIcon: Icon(Icons.search_rounded),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF003F82), WaskColors.electricBlue],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'WAS-K',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                ),
-                SizedBox(height: 8),
-                Text(
-                  'Delivery en menos de 30 min o es gratis.',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-                ),
-              ],
-            ),
-          ),
-          if (_useMocks) ...[
-            const SizedBox(height: 24),
-            const Text(
-              'Categorias',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 102,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: marketplaceCategories.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  final category = marketplaceCategories[index];
-                  return Container(
-                    width: 108,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: WaskColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white.withOpacity(0.08)),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(_iconForName(category.iconName),
-                            color: WaskColors.electricBlue),
-                        const SizedBox(height: 8),
-                        Text(
-                          category.label,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              'Mejores promociones',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 120,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: marketplacePromos.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, index) {
-                  final promo = marketplacePromos[index];
-                  return Container(
-                    width: 220,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: WaskColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0x22007BFF)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.local_fire_department_rounded,
-                            color: WaskColors.energyOrange),
-                        const SizedBox(height: 8),
-                        Text(
-                          promo.title,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 16),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          promo.subtitle,
-                          style: const TextStyle(
-                              color: WaskColors.secondaryText, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-          const SizedBox(height: 24),
-          const Text(
-            'Licorerias Aliadas',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 16),
-          if (_effectiveSuppliers.isEmpty)
-            const Text('No hay proveedores disponibles por ahora.'),
-          ..._effectiveSuppliers.map(
-            (supplier) => Container(
-              margin: const EdgeInsets.only(bottom: 16),
+          const SizedBox(height: 10),
+          Text('Hola, ${appState.firstName} 👋', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
+          const Text('¿Qué vamos a tomar hoy?', style: TextStyle(color: WaskColors.secondaryText)),
+          const SizedBox(height: 14),
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: onOpenSearch,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
               decoration: BoxDecoration(
                 color: WaskColors.surface,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: WaskColors.border),
               ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: _useMocks
-                    ? () => Navigator.pushNamed(
-                          context,
-                          WaskRoutes.productDetail,
-                          arguments: {
-                            'id': _effectiveProducts.first.id,
-                            'name': _effectiveProducts.first.name,
-                            'price': _effectiveProducts.first.price,
-                          },
-                        )
-                    : null,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: SizedBox(
-                          width: 72,
-                          height: 72,
-                          child: Image.asset(
-                            'assets/images/logo.jpg',
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Container(
-                              color: Colors.black26,
-                              child: const Icon(Icons.storefront_rounded),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              supplier.name,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              supplier.isVerified == true
-                                  ? 'Proveedor verificado'
-                                  : 'Proveedor pendiente',
-                              style: const TextStyle(
-                                  color: WaskColors.secondaryText),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              child: const Row(
+                children: [
+                  Icon(Icons.search_rounded, color: WaskColors.secondaryText),
+                  SizedBox(width: 10),
+                  Text('Buscar cerveza, pisco, ron…', style: TextStyle(color: Colors.white38)),
+                ],
               ),
             ),
           ),
-          const Text(
-            'Recomendados',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 16),
-          if (_effectiveProducts.isEmpty)
-            const Text('No hay productos para mostrar.'),
-          ..._effectiveProducts.take(4).map(
-                (product) => Card(
-                  child: ListTile(
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    leading: CircleAvatar(
-                      backgroundColor:
-                          WaskColors.electricBlue.withOpacity(0.14),
-                      child: const Icon(Icons.local_bar_rounded,
-                          color: WaskColors.electricBlue),
-                    ),
-                    title: Text(product.name),
-                    subtitle: Text('S/ ${product.price.toStringAsFixed(2)}'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.pushNamed(
-                      context,
-                      WaskRoutes.productDetail,
-                      arguments: {
-                        'id': product.id,
-                        'name': product.name,
-                        'price': product.price,
-                        'supplierId': product.supplierId,
-                      },
-                    ),
-                  ),
-                ),
-              ),
-          if (_useMocks) ...[
-            const SizedBox(height: 16),
-            const Text(
-              'Marcas',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: marketplaceBrands
-                  .map(
-                    (brand) => Chip(
-                      label: Text(brand),
-                      backgroundColor: WaskColors.surface,
-                      side: const BorderSide(color: Color(0x22007BFF)),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 24),
         ],
       ),
     );
   }
+}
 
-  IconData _iconForName(String iconName) {
-    switch (iconName) {
-      case 'sports_bar':
-        return Icons.sports_bar_rounded;
-      case 'local_bar':
-        return Icons.local_bar_rounded;
-      case 'wine_bar':
-        return Icons.wine_bar_rounded;
-      case 'fastfood':
-      default:
-        return Icons.fastfood_rounded;
-    }
+class _PromoBanner extends StatelessWidget {
+  const _PromoBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: const LinearGradient(
+          colors: [Color(0xFF0B3D91), WaskColors.electricBlue],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Delivery gratis desde ${money(AppConfig.freeDeliveryThreshold)}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Llegamos en ~${AppConfig.deliveryPromiseMinutes} min a ${AppConfig.coverageDistricts.join(', ')}.',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+          const Icon(Icons.delivery_dining_rounded, size: 48, color: Colors.white),
+        ],
+      ),
+    );
   }
+}
 
-  String _friendlyError(Object error) {
-    if (error is ApiException) {
-      if (error.statusCode == 401) {
-        return 'Tu sesion expiro. Inicia sesion nuevamente.';
-      }
-      if (error.statusCode == 404) {
-        return 'No se encontraron productos.';
-      }
-      if (error.statusCode != null && error.statusCode! >= 500) {
-        return 'El servidor tuvo un problema. Intenta luego.';
-      }
-      return error.message;
-    }
-    return 'No se pudo cargar la informacion.';
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 22, 16, 12),
+      child: Text(text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+    );
+  }
+}
+
+class _ShopCard extends StatelessWidget {
+  const _ShopCard({required this.shop});
+
+  final Shop shop;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: WaskColors.surface,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.pushNamed(context, WaskRoutes.shop, arguments: shop),
+        child: Container(
+          width: 210,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: WaskColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SizedBox(width: 44, height: 44, child: ProductImage(url: shop.logo, radius: 12, iconSize: 22)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(shop.name,
+                        maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Text(
+                shop.address ?? shop.industry ?? 'Licorería',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: WaskColors.secondaryText, fontSize: 12),
+              ),
+              const SizedBox(height: 4),
+              const Row(
+                children: [
+                  Icon(Icons.circle, size: 8, color: WaskColors.success),
+                  SizedBox(width: 6),
+                  Text('Abierto', style: TextStyle(color: WaskColors.success, fontSize: 12, fontWeight: FontWeight.w700)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CategoryChip extends StatelessWidget {
+  const _CategoryChip({required this.label, required this.selected, required this.onTap});
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(label: Text(label), selected: selected, onSelected: (_) => onTap()),
+    );
   }
 }

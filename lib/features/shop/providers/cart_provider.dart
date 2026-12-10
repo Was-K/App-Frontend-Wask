@@ -1,116 +1,92 @@
 import 'package:flutter/foundation.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../shared/models/app_models.dart';
+
 class CartItem {
-  const CartItem({
-    required this.productId,
-    required this.name,
-    required this.price,
-    required this.quantity,
-    this.supplierId,
-  });
+  const CartItem({required this.product, required this.quantity});
 
-  final String productId;
-  final String name;
-  final double price;
+  final Product product;
   final int quantity;
-  final String? supplierId;
 
-  CartItem copyWith({
-    String? productId,
-    String? name,
-    double? price,
-    int? quantity,
-    String? supplierId,
-  }) {
-    return CartItem(
-      productId: productId ?? this.productId,
-      name: name ?? this.name,
-      price: price ?? this.price,
-      quantity: quantity ?? this.quantity,
-      supplierId: supplierId ?? this.supplierId,
-    );
-  }
+  double get lineTotal => product.price * quantity;
 
-  double get lineTotal => price * quantity;
+  CartItem withQuantity(int value) => CartItem(product: product, quantity: value);
 }
 
+/// Carrito de UNA sola tienda: cada pedido del backend pertenece a un negocio.
 class CartProvider extends ChangeNotifier {
+  static const int maxPerProduct = 99;
+
   final Map<String, CartItem> _items = <String, CartItem>{};
+  String? _businessId;
+  String? _shopName;
 
-  Map<String, CartItem> get items => Map<String, CartItem>.unmodifiable(_items);
+  List<CartItem> get items => _items.values.toList(growable: false);
+  bool get isEmpty => _items.isEmpty;
+  String? get businessId => _businessId;
+  String? get shopName => _shopName;
 
-  List<CartItem> get itemList => _items.values.toList(growable: false);
+  int get totalItems => _items.values.fold(0, (sum, item) => sum + item.quantity);
+  double get subtotal => _items.values.fold(0, (sum, item) => sum + item.lineTotal);
+  double get deliveryFee => isEmpty ? 0 : AppConfig.deliveryFeeFor(subtotal);
+  double get total => subtotal + deliveryFee;
 
-  int get totalItems {
-    if (_items.isEmpty) {
-      return 0;
-    }
-    return _items.values
-        .map((item) => item.quantity)
-        .reduce((value, element) => value + element);
+  /// Cuánto falta para el delivery gratis (0 si ya aplica).
+  double get missingForFreeDelivery {
+    final missing = AppConfig.freeDeliveryThreshold - subtotal;
+    return missing > 0 ? missing : 0;
   }
 
-  double get subtotal {
-    if (_items.isEmpty) {
-      return 0;
-    }
-    return _items.values
-        .map((item) => item.lineTotal)
-        .reduce((value, element) => value + element);
-  }
+  int quantityOf(String productId) => _items[productId]?.quantity ?? 0;
 
-  void addItem({
-    required String productId,
-    required String name,
-    required double price,
-    int quantity = 1,
-    String? supplierId,
-  }) {
-    final current = _items[productId];
-    if (current == null) {
-      _items[productId] = CartItem(
-        productId: productId,
-        name: name,
-        price: price,
-        quantity: quantity,
-        supplierId: supplierId,
-      );
-    } else {
-      _items[productId] =
-          current.copyWith(quantity: current.quantity + quantity);
-    }
+  /// true si agregar [product] obliga a vaciar el carrito (es de otra tienda).
+  bool conflictsWith(Product product) =>
+      _businessId != null && _items.isNotEmpty && _businessId != product.businessId;
+
+  void add(Product product, {int quantity = 1, String? shopName}) {
+    if (conflictsWith(product)) clear(notify: false);
+    _businessId = product.businessId;
+    _shopName = shopName ?? product.shopName ?? _shopName;
+    final current = _items[product.id]?.quantity ?? 0;
+    _items[product.id] = CartItem(
+      product: product,
+      quantity: (current + quantity).clamp(1, maxPerProduct),
+    );
     notifyListeners();
   }
 
-  void incrementItem(String productId) {
-    final current = _items[productId];
-    if (current == null) {
+  void increment(String productId) {
+    final item = _items[productId];
+    if (item == null || item.quantity >= maxPerProduct) return;
+    _items[productId] = item.withQuantity(item.quantity + 1);
+    notifyListeners();
+  }
+
+  void decrement(String productId) {
+    final item = _items[productId];
+    if (item == null) return;
+    if (item.quantity <= 1) {
+      remove(productId);
       return;
     }
-    _items[productId] = current.copyWith(quantity: current.quantity + 1);
+    _items[productId] = item.withQuantity(item.quantity - 1);
     notifyListeners();
   }
 
-  void decrementItem(String productId) {
-    final current = _items[productId];
-    if (current == null) {
-      return;
-    }
-    if (current.quantity <= 1) {
-      _items.remove(productId);
-    } else {
-      _items[productId] = current.copyWith(quantity: current.quantity - 1);
-    }
-    notifyListeners();
-  }
-
-  void removeItem(String productId) {
+  void remove(String productId) {
     _items.remove(productId);
+    if (_items.isEmpty) {
+      _businessId = null;
+      _shopName = null;
+    }
     notifyListeners();
   }
 
-  void clear() {
+  void clear({bool notify = true}) {
     _items.clear();
-    notifyListeners();
+    _businessId = null;
+    _shopName = null;
+    if (notify) notifyListeners();
   }
 }

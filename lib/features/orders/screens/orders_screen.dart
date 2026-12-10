@@ -1,139 +1,175 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/config/app_config.dart';
 import '../../../core/navigation/wask_routes.dart';
 import '../../../core/theme/wask_theme.dart';
+import '../../../core/utils/format.dart';
+import '../../shared/models/app_models.dart';
 import '../../shared/providers/app_state_provider.dart';
-import '../../shared/widgets/wask_bottom_nav.dart';
+import '../../shared/widgets/common_widgets.dart';
 
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
 
   @override
-  State<OrdersScreen> createState() => _OrdersScreenState();
+  State<OrdersScreen> createState() => OrdersScreenState();
 }
 
-class _OrdersScreenState extends State<OrdersScreen> {
+class OrdersScreenState extends State<OrdersScreen> {
+  List<Order> _orders = <Order>[];
+  bool _loading = true;
+  String? _error;
+  Timer? _poll;
+
   @override
   void initState() {
     super.initState();
-    if (!AppConfig.enableMocks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        context.read<AppStateProvider>().loadOrders();
-      });
+    refresh();
+    // Mientras haya pedidos en curso, el estado se actualiza solo.
+    _poll = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (_orders.any((o) => o.isActive)) refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> refresh() async {
+    try {
+      final orders = await context.read<AppStateProvider>().ordersService.getOrders();
+      if (mounted) {
+        setState(() {
+          _orders = orders;
+          _error = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final appState = context.watch<AppStateProvider>();
-    final orders = appState.orders;
+    final active = _orders.where((o) => o.isActive).toList();
+    final past = _orders.where((o) => !o.isActive).toList();
+
+    Widget body;
+    if (_loading) {
+      body = const LoadingView();
+    } else if (_error != null && _orders.isEmpty) {
+      body = MessageView(
+        icon: Icons.wifi_off_rounded,
+        title: 'No pudimos cargar tus pedidos',
+        subtitle: _error,
+        actionLabel: 'Reintentar',
+        onAction: refresh,
+        isError: true,
+      );
+    } else if (_orders.isEmpty) {
+      body = const MessageView(
+        icon: Icons.receipt_long_outlined,
+        title: 'Aún no tienes pedidos',
+        subtitle: 'Cuando hagas un pedido podrás seguirlo aquí en tiempo real.',
+      );
+    } else {
+      body = ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (active.isNotEmpty) ...[
+            const _GroupTitle('En curso'),
+            for (final o in active) _OrderTile(order: o, onReturn: refresh),
+            const SizedBox(height: 12),
+          ],
+          if (past.isNotEmpty) ...[
+            const _GroupTitle('Anteriores'),
+            for (final o in past) _OrderTile(order: o, onReturn: refresh),
+          ],
+        ],
+      );
+    }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Pedidos')),
-      bottomNavigationBar: const WaskBottomNav(currentRoute: WaskRoutes.orders),
-      body: appState.isLoading && !AppConfig.enableMocks
-          ? const Center(child: CircularProgressIndicator())
-          : appState.errorMessage != null && !AppConfig.enableMocks
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          appState.errorMessage!,
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 12),
-                        ElevatedButton(
-                          onPressed: () =>
-                              context.read<AppStateProvider>().loadOrders(),
-                          child: const Text('Reintentar'),
-                        ),
-                      ],
+      appBar: AppBar(title: const Text('Mis pedidos')),
+      body: RefreshIndicator(onRefresh: refresh, child: body),
+    );
+  }
+}
+
+class _GroupTitle extends StatelessWidget {
+  const _GroupTitle(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Text(text, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+      );
+}
+
+class _OrderTile extends StatelessWidget {
+  const _OrderTile({required this.order, required this.onReturn});
+
+  final Order order;
+  final Future<void> Function() onReturn;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: WaskColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () async {
+            await Navigator.pushNamed(context, WaskRoutes.orderDetail, arguments: order.id);
+            onReturn();
+          },
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: order.isActive ? WaskColors.electricBlue.withOpacity(0.4) : WaskColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(order.shop.name,
+                          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800)),
                     ),
-                  ),
-                )
-              : orders.isEmpty
-                  ? const Center(
-                      child: Text(
-                        'Aun no tienes pedidos.\nTu pedido actual y el historial apareceran aqui.',
-                        textAlign: TextAlign.center,
-                      ),
-                    )
-                  : RefreshIndicator(
-                      onRefresh: AppConfig.enableMocks
-                          ? () async {}
-                          : () => context.read<AppStateProvider>().loadOrders(),
-                      child: ListView.separated(
-                        padding: const EdgeInsets.all(16),
-                        itemBuilder: (context, index) {
-                          final order = orders[index];
-                          return InkWell(
-                            onTap: () => Navigator.pushNamed(
-                              context,
-                              WaskRoutes.orderDetail,
-                              arguments: order,
-                            ),
-                            borderRadius: BorderRadius.circular(14),
-                            child: Container(
-                              padding: const EdgeInsets.all(16),
-                              decoration: BoxDecoration(
-                                color: WaskColors.surface,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Pedido ${order.id}',
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    'Entrega aprox: ${order.deliveryEta ?? 'N/D'}',
-                                  ),
-                                  Text('Lugar: ${order.address ?? 'N/D'}'),
-                                  Text('Tienda: ${order.storeName ?? 'N/D'}'),
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.white10,
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                        ),
-                                        child: Text(order.status),
-                                      ),
-                                      const Spacer(),
-                                      Text(
-                                        'S/ ${order.total.toStringAsFixed(2)}',
-                                        style: const TextStyle(
-                                          color: WaskColors.energyOrange,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                        separatorBuilder: (_, __) => const SizedBox(height: 12),
-                        itemCount: orders.length,
-                      ),
-                    ),
+                    OrderStatusChip(order: order),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${order.itemCount} producto(s) · ${shortDate(order.createdAt)}',
+                  style: const TextStyle(color: WaskColors.secondaryText, fontSize: 12.5),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text('#${order.orderNumber}', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+                    const Spacer(),
+                    Text(money(order.total),
+                        style: const TextStyle(color: WaskColors.energyOrange, fontWeight: FontWeight.w800)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

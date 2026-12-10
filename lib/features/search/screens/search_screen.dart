@@ -1,9 +1,12 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
-import '../../../core/navigation/wask_routes.dart';
-import '../../../core/theme/wask_theme.dart';
-import '../../home/data/mock_marketplace_data.dart';
-import '../../shared/widgets/wask_bottom_nav.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../shared/models/app_models.dart';
+import '../../shared/providers/app_state_provider.dart';
+import '../../shared/widgets/common_widgets.dart';
+import '../../shop/widgets/product_widgets.dart';
 
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
@@ -13,97 +16,131 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
+  static const _suggestions = ['Cerveza', 'Pisco', 'Ron', 'Whisky', 'Vino', 'Vodka'];
+
   final _controller = TextEditingController();
+  Timer? _debounce;
+  List<Product> _results = <Product>[];
+  bool _loading = false;
+  String? _error;
+  String _lastQuery = '';
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
-  List<String> _suggestions(String query) {
-    if (query.trim().isEmpty) {
-      return <String>[];
+  void _onChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), () => _search(value));
+    setState(() {});
+  }
+
+  Future<void> _search(String raw) async {
+    final query = raw.trim();
+    if (query.length < 2) {
+      setState(() {
+        _results = <Product>[];
+        _lastQuery = '';
+        _error = null;
+      });
+      return;
     }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final results = await context.read<AppStateProvider>().productsService.getProducts(q: query);
+      // Ignora respuestas viejas si el usuario siguió escribiendo.
+      if (!mounted || _controller.text.trim() != query) return;
+      setState(() {
+        _results = results;
+        _lastQuery = query;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _error = friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
-    final term = query.toLowerCase();
-    final options = <String>{
-      ...marketplaceProducts.map((product) => product.name),
-      ...marketplaceBrands,
-      ...marketplaceStores.map((store) => store.name),
-      ...marketplaceCategories.map((category) => category.label),
-    };
-
-    return options
-        .where((option) => option.toLowerCase().contains(term))
-        .take(12)
-        .toList();
+  void _useSuggestion(String value) {
+    _controller.text = value;
+    _search(value);
   }
 
   @override
   Widget build(BuildContext context) {
-    final results = _suggestions(_controller.text);
+    final hasQuery = _controller.text.trim().length >= 2;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Buscar')),
-      bottomNavigationBar: const WaskBottomNav(currentRoute: WaskRoutes.search),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            TextField(
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: TextField(
               controller: _controller,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                hintText: 'Que deseas pedir hoy?',
-                prefixIcon: Icon(Icons.search_rounded),
+              onChanged: _onChanged,
+              textInputAction: TextInputAction.search,
+              onSubmitted: _search,
+              decoration: InputDecoration(
+                hintText: 'Producto, marca o categoría',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _controller.text.isEmpty
+                    ? null
+                    : IconButton(
+                        onPressed: () {
+                          _controller.clear();
+                          _search('');
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      ),
               ),
             ),
-            const SizedBox(height: 16),
-            if (_controller.text.trim().isEmpty)
-              const Expanded(
-                child: Center(
-                  child: Text(
-                    'Escribe para encontrar productos, marcas y licorerias.',
-                    style: TextStyle(color: WaskColors.secondaryText),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              )
-            else if (results.isEmpty)
-              const Expanded(
-                child: Center(
-                  child: Text('No encontramos resultados para tu busqueda.'),
-                ),
-              )
-            else
-              Expanded(
-                child: ListView.separated(
-                  itemCount: results.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final value = results[index];
-                    return Container(
-                      decoration: BoxDecoration(
-                        color: WaskColors.surface,
-                        borderRadius: BorderRadius.circular(12),
+          ),
+          if (_loading) const LinearProgressIndicator(minHeight: 2),
+          Expanded(
+            child: !hasQuery
+                ? ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      const Text('Búsquedas populares', style: TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final s in _suggestions)
+                            ActionChip(label: Text(s), onPressed: () => _useSuggestion(s)),
+                        ],
                       ),
-                      child: ListTile(
-                        leading: const Icon(Icons.search_rounded),
-                        title: Text(value),
-                        trailing:
-                            const Icon(Icons.north_west_rounded, size: 18),
-                        onTap: () {
-                          _controller.text = value;
-                          setState(() {});
-                        },
-                      ),
-                    );
-                  },
-                ),
-              ),
-          ],
-        ),
+                    ],
+                  )
+                : _error != null
+                    ? MessageView(
+                        icon: Icons.wifi_off_rounded,
+                        title: 'No pudimos buscar',
+                        subtitle: _error,
+                        isError: true,
+                        actionLabel: 'Reintentar',
+                        onAction: () => _search(_controller.text),
+                      )
+                    : (_results.isEmpty && !_loading && _lastQuery.isNotEmpty)
+                        ? MessageView(
+                            icon: Icons.search_off_rounded,
+                            title: 'Sin resultados para "$_lastQuery"',
+                            subtitle: 'Prueba con otra marca o categoría.',
+                          )
+                        : CustomScrollView(slivers: [
+                            ProductSliverGrid(products: _results),
+                            const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                          ]),
+          ),
+        ],
       ),
     );
   }

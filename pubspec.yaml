@@ -1,5 +1,5 @@
 name: wask_app
-description: "A new Flutter project."
+description: "WAS-K: delivery de licores. App de clientes y repartidores."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -38,10 +38,7 @@ dependencies:
   provider: ^6.1.2
   shared_preferences: ^2.3.2
   http: ^1.2.2
-  google_maps_flutter: ^2.9.0
-  cloud_firestore: ^5.4.4
-  firebase_auth: ^5.3.1
-  location: ^7.0.1
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   flutter_test:
@@ -65,8 +62,6 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  assets:
-    - assets/images/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

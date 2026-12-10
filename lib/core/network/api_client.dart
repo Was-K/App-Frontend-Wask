@@ -18,6 +18,9 @@ class ApiClient {
   final TokenStorage _tokenStorage;
   final http.Client _httpClient;
 
+  /// Se invoca cuando el refresh falla: la sesión ya no es válida.
+  void Function()? onSessionExpired;
+
   static const Duration _timeout = Duration(seconds: 20);
 
   Future<T> get<T>(
@@ -97,7 +100,8 @@ class ApiClient {
         body: body,
       ).timeout(_timeout);
 
-      if (response.statusCode == 401 && retryOnUnauthorized) {
+      // Los 401 de /auth/* (credenciales, cuenta pendiente) no son sesión vencida.
+      if (response.statusCode == 401 && retryOnUnauthorized && !path.startsWith('/auth/')) {
         final refreshed = await _refreshToken();
         if (refreshed) {
           return _send(
@@ -109,9 +113,14 @@ class ApiClient {
             retryOnUnauthorized: false,
           );
         }
+        final hadSession = await _tokenStorage.getAccessToken() != null;
         await _tokenStorage.clearTokens();
+        if (hadSession) onSessionExpired?.call();
         throw ApiException(
-          'Tu sesion expiro. Inicia sesion nuevamente.',
+          _extractMessage(
+            _decodeBody(response.body),
+            fallback: 'Tu sesión expiró. Inicia sesión nuevamente.',
+          ),
           statusCode: 401,
         );
       }
@@ -148,13 +157,13 @@ class ApiClient {
 
       return parser(decoded);
     } on TimeoutException catch (_) {
-      throw ApiException('Tiempo de espera agotado.');
+      throw ApiException('El servidor tardó demasiado. Revisa tu conexión.');
     } on ApiException {
       rethrow;
     } catch (error) {
       debugPrint('ApiClient error: $error');
       throw ApiException(
-        'No se pudo conectar con el servidor.',
+        'No se pudo conectar con el servidor. Revisa tu conexión a internet.',
         details: error,
       );
     }
@@ -233,13 +242,13 @@ class ApiClient {
 
   String _extractMessage(dynamic decoded, {required String fallback}) {
     if (decoded is Map<String, dynamic>) {
-      final message = decoded['message'] ??
-          decoded['error'] ??
-          (decoded['data'] is Map<String, dynamic>
-              ? (decoded['data'] as Map<String, dynamic>)['message']
-              : null);
+      final message = decoded['message'] ?? decoded['error'];
       if (message is String && message.isNotEmpty) {
         return message;
+      }
+      // Errores de validación de NestJS llegan como lista de mensajes.
+      if (message is List && message.isNotEmpty) {
+        return message.first.toString();
       }
     }
     return fallback;

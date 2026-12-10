@@ -3,126 +3,127 @@ import 'package:provider/provider.dart';
 
 import '../../../core/navigation/wask_routes.dart';
 import '../../../core/theme/wask_theme.dart';
-import '../../shared/widgets/wask_bottom_nav.dart';
+import '../../../core/utils/format.dart';
+import '../../shared/widgets/common_widgets.dart';
+import '../../shared/widgets/wask_button.dart';
 import '../../shop/providers/cart_provider.dart';
 
-class CartScreen extends StatefulWidget {
+class CartScreen extends StatelessWidget {
   const CartScreen({super.key});
-
-  @override
-  State<CartScreen> createState() => _CartScreenState();
-}
-
-class _CartScreenState extends State<CartScreen> {
-  final _instructionController = TextEditingController();
-
-  @override
-  void dispose() {
-    _instructionController.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartProvider>();
-    final delivery = cart.subtotal >= 80 ? 0.0 : 7.0;
-    final total = cart.subtotal + delivery;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Carrito')),
-      bottomNavigationBar: const WaskBottomNav(currentRoute: WaskRoutes.cart),
-      body: cart.itemList.isEmpty
-          ? const Center(
-              child: Text(
-                  'Tu carrito esta vacio. Agrega productos para continuar.'),
+      appBar: AppBar(
+        title: const Text('Tu carrito'),
+        actions: [
+          if (!cart.isEmpty)
+            TextButton(
+              onPressed: () => cart.clear(),
+              child: const Text('Vaciar', style: TextStyle(color: WaskColors.danger)),
+            ),
+        ],
+      ),
+      bottomNavigationBar: cart.isEmpty
+          ? null
+          : SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: WaskButton(
+                  label: 'Continuar · ${money(cart.total)}',
+                  expanded: true,
+                  onPressed: () => Navigator.pushNamed(context, WaskRoutes.checkout),
+                ),
+              ),
+            ),
+      body: cart.isEmpty
+          ? MessageView(
+              icon: Icons.shopping_cart_outlined,
+              title: 'Tu carrito está vacío',
+              subtitle: 'Agrega productos de una licorería para hacer tu pedido.',
+              actionLabel: 'Ver tiendas',
+              onAction: () => Navigator.pop(context),
             )
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                ...cart.itemList.map(
-                  (item) => Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.all(12),
+                Row(
+                  children: [
+                    const Icon(Icons.storefront_rounded, color: WaskColors.electricBlue),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(cart.shopName ?? 'Tienda',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                for (final item in cart.items)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: WaskColors.surface,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: WaskColors.border),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Row(
                       children: [
-                        Text(item.name,
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w700)),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            IconButton(
-                              onPressed: () =>
-                                  cart.decrementItem(item.productId),
-                              icon: const Icon(
-                                  Icons.remove_circle_outline_rounded),
-                            ),
-                            Text('${item.quantity}'),
-                            IconButton(
-                              onPressed: () =>
-                                  cart.incrementItem(item.productId),
-                              icon:
-                                  const Icon(Icons.add_circle_outline_rounded),
-                            ),
-                            const Spacer(),
-                            Text(
-                              'S/ ${item.lineTotal.toStringAsFixed(2)}',
-                              style: const TextStyle(
-                                color: WaskColors.energyOrange,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
+                        SizedBox(width: 56, height: 56, child: ProductImage(url: item.product.imageUrl, iconSize: 22)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.product.name,
+                                  maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 4),
+                              Text(money(item.lineTotal),
+                                  style: const TextStyle(color: WaskColors.energyOrange, fontWeight: FontWeight.w800)),
+                            ],
+                          ),
+                        ),
+                        _QuantityStepper(
+                          quantity: item.quantity,
+                          onMinus: () => cart.decrement(item.product.id),
+                          onPlus: () => cart.increment(item.product.id),
                         ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _instructionController,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    hintText: 'Instruccion de entrega (opcional)',
+                if (cart.missingForFreeDelivery > 0)
+                  Container(
+                    margin: const EdgeInsets.only(top: 4, bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: WaskColors.electricBlue.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.local_shipping_outlined, color: WaskColors.electricBlue),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text('Agrega ${money(cart.missingForFreeDelivery)} más y el delivery es gratis.'),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: WaskColors.surface,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                SectionCard(
                   child: Column(
                     children: [
-                      _TotalRow(label: 'Subtotal', value: cart.subtotal),
-                      _TotalRow(label: 'Delivery', value: delivery),
-                      const Divider(),
-                      _TotalRow(label: 'Total', value: total, isTotal: true),
+                      AmountRow(label: 'Subtotal', value: cart.subtotal),
+                      AmountRow(
+                        label: 'Delivery',
+                        value: cart.deliveryFee,
+                        valueText: cart.deliveryFee == 0 ? 'Gratis' : null,
+                      ),
+                      const Divider(height: 20),
+                      AmountRow(label: 'Total', value: cart.total, bold: true),
                     ],
                   ),
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  onPressed: () => Navigator.pushReplacementNamed(
-                    context,
-                    WaskRoutes.home,
-                  ),
-                  child: const Text('Agregar mas productos'),
-                ),
-                const SizedBox(height: 8),
-                ElevatedButton(
-                  onPressed: () => Navigator.pushNamed(
-                    context,
-                    WaskRoutes.checkout,
-                    arguments: _instructionController.text,
-                  ),
-                  child: const Text('Continuar'),
                 ),
               ],
             ),
@@ -130,34 +131,27 @@ class _CartScreenState extends State<CartScreen> {
   }
 }
 
-class _TotalRow extends StatelessWidget {
-  const _TotalRow(
-      {required this.label, required this.value, this.isTotal = false});
+class _QuantityStepper extends StatelessWidget {
+  const _QuantityStepper({required this.quantity, required this.onMinus, required this.onPlus});
 
-  final String label;
-  final double value;
-  final bool isTotal;
+  final int quantity;
+  final VoidCallback onMinus;
+  final VoidCallback onPlus;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+    return Container(
+      decoration: BoxDecoration(color: WaskColors.surfaceHigh, borderRadius: BorderRadius.circular(12)),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                  fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500),
-            ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: onMinus,
+            icon: Icon(quantity <= 1 ? Icons.delete_outline_rounded : Icons.remove_rounded, size: 18),
           ),
-          Text(
-            'S/ ${value.toStringAsFixed(2)}',
-            style: TextStyle(
-              color: isTotal ? WaskColors.energyOrange : Colors.white,
-              fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
-            ),
-          ),
+          Text('$quantity', style: const TextStyle(fontWeight: FontWeight.w800)),
+          IconButton(visualDensity: VisualDensity.compact, onPressed: onPlus, icon: const Icon(Icons.add_rounded, size: 18)),
         ],
       ),
     );

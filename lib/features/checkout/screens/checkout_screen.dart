@@ -1,328 +1,184 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/config/app_config.dart';
 import '../../../core/navigation/wask_routes.dart';
 import '../../../core/theme/wask_theme.dart';
+import '../../../core/utils/format.dart';
 import '../../shared/models/app_models.dart';
 import '../../shared/providers/app_state_provider.dart';
+import '../../shared/widgets/common_widgets.dart';
+import '../../shared/widgets/wask_button.dart';
 import '../../shop/providers/cart_provider.dart';
 
 class CheckoutScreen extends StatefulWidget {
-  const CheckoutScreen({
-    super.key,
-    required this.deliveryInstruction,
-  });
-
-  final String deliveryInstruction;
+  const CheckoutScreen({super.key});
 
   @override
   State<CheckoutScreen> createState() => _CheckoutScreenState();
 }
 
 class _CheckoutScreenState extends State<CheckoutScreen> {
-  String _paymentType = 'Efectivo';
-  String _paymentFlow = 'Contra entrega';
-  final _couponController = TextEditingController();
-  bool _isSubmitting = false;
+  final _notesController = TextEditingController();
+  String _payment = PaymentMethod.cash;
+  bool _submitting = false;
+
+  static const _paymentIcons = {
+    PaymentMethod.cash: Icons.payments_outlined,
+    PaymentMethod.yape: Icons.qr_code_2_rounded,
+    PaymentMethod.plin: Icons.qr_code_rounded,
+    PaymentMethod.card: Icons.credit_card_rounded,
+  };
 
   @override
   void dispose() {
-    _couponController.dispose();
+    _notesController.dispose();
     super.dispose();
+  }
+
+  Future<void> _placeOrder() async {
+    final appState = context.read<AppStateProvider>();
+    final cart = context.read<CartProvider>();
+    final address = appState.selectedAddress;
+    if (address == null || cart.businessId == null || cart.isEmpty) return;
+
+    setState(() => _submitting = true);
+    try {
+      final order = await appState.ordersService.createOrder(
+        businessId: cart.businessId!,
+        items: [for (final i in cart.items) (productId: i.product.id, quantity: i.quantity)],
+        paymentMethod: _payment,
+        deliveryAddress: address.formatted,
+        notes: _notesController.text,
+      );
+      if (!mounted) return;
+      cart.clear();
+      Navigator.pushNamedAndRemoveUntil(
+        context,
+        WaskRoutes.orderDetail,
+        (route) => route.isFirst,
+        arguments: order.id,
+      );
+    } catch (error) {
+      if (mounted) showSnack(context, friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartProvider>();
-    final appState = context.watch<AppStateProvider>();
-
-    final subtotal = cart.subtotal;
-    final delivery = subtotal >= 80 ? 0.0 : 7.0;
-    final discount =
-        _couponController.text.trim().toUpperCase() == 'WASK10' ? 10.0 : 0.0;
-    final total = subtotal + delivery - discount;
+    final address = context.watch<AppStateProvider>().selectedAddress;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Confirmar pedido')),
-      body: appState.selectedAddress == null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Text(
-                      'No hay direccion seleccionada.',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text('Selecciona una direccion para continuar.'),
-                    const SizedBox(height: 16),
-                    ElevatedButton(
-                      onPressed: () => Navigator.pushNamed(
-                        context,
-                        WaskRoutes.addressSelect,
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: WaskButton(
+            label: _submitting ? 'Enviando pedido…' : 'Hacer pedido · ${money(cart.total)}',
+            expanded: true,
+            onPressed: (_submitting || address == null || cart.isEmpty) ? null : _placeOrder,
+          ),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SectionCard(
+            title: 'Entregar en',
+            trailing: TextButton(
+              onPressed: () => Navigator.pushNamed(context, WaskRoutes.addresses, arguments: true),
+              child: Text(address == null ? 'Agregar' : 'Cambiar'),
+            ),
+            child: address == null
+                ? const Text('Agrega una dirección para continuar.', style: TextStyle(color: WaskColors.warning))
+                : Row(
+                    children: [
+                      const Icon(Icons.location_on_rounded, color: WaskColors.energyOrange),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(address.label, style: const TextStyle(fontWeight: FontWeight.w700)),
+                            Text(address.formatted, style: const TextStyle(color: WaskColors.secondaryText)),
+                          ],
+                        ),
                       ),
-                      child: const Text('Ir a direcciones'),
-                    ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 12),
+          SectionCard(
+            title: 'Pago contra entrega',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final method in PaymentMethod.all)
+                      ChoiceChip(
+                        avatar: Icon(_paymentIcons[method], size: 18),
+                        label: Text(PaymentMethod.label(method)),
+                        selected: _payment == method,
+                        onSelected: (_) => setState(() => _payment = method),
+                      ),
                   ],
                 ),
-              ),
-            )
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                _Section(
-                  title: 'Entrega',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(appState.selectedAddress!.formatted),
-                      const SizedBox(height: 4),
-                      const Text('Tiempo estimado: 25-30 min'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _Section(
-                  title: 'Metodo de pago',
-                  child: Column(
-                    children: [
-                      DropdownButtonFormField<String>(
-                        value: _paymentFlow,
-                        decoration:
-                            const InputDecoration(labelText: 'Tipo de pago'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'Contra entrega',
-                            child: Text('Pago contra entrega'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'Pago en linea',
-                            child: Text('Pago en linea'),
-                          ),
-                        ],
-                        onChanged: (value) {
-                          if (value == null) {
-                            return;
-                          }
-                          setState(() {
-                            _paymentFlow = value;
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          'Tarjeta debito',
-                          'Tarjeta credito',
-                          'Efectivo',
-                          'Yape',
-                          'Plin',
-                        ]
-                            .map(
-                              (method) => ChoiceChip(
-                                label: Text(method),
-                                selected: _paymentType == method,
-                                onSelected: (_) {
-                                  setState(() {
-                                    _paymentType = method;
-                                  });
-                                },
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _Section(
-                  title: 'Cupon',
-                  child: TextField(
-                    controller: _couponController,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                      hintText: 'Ingresa tu cupon (ej: WASK10)',
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _Section(
-                  title: 'Detalle de pago',
-                  child: Column(
-                    children: [
-                      _TotalRow(label: 'Subtotal', value: subtotal),
-                      _TotalRow(label: 'Costo de envio', value: delivery),
-                      _TotalRow(label: 'Descuento', value: -discount),
-                      const Divider(),
-                      _TotalRow(label: 'Total', value: total, isTotal: true),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: cart.itemList.isEmpty || _isSubmitting
-                      ? null
-                      : () async {
-                          final appState = context.read<AppStateProvider>();
-                          // La tienda a la que se compra viene en cada item del
-                          // carrito (supplierId = businessId del backend).
-                          final storeIds = cart.itemList
-                              .map((item) => item.supplierId)
-                              .whereType<String>()
-                              .where((id) => id.isNotEmpty)
-                              .toSet();
-
-                          if (storeIds.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'No se pudo identificar la tienda del pedido.',
-                                ),
-                              ),
-                            );
-                            return;
-                          }
-
-                          if (storeIds.length > 1) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'El carrito tiene productos de varias tiendas. Deja productos de una sola tienda.',
-                                ),
-                              ),
-                            );
-                            return;
-                          }
-
-                          setState(() {
-                            _isSubmitting = true;
-                          });
-
-                          final items = cart.itemList
-                              .map(
-                                (item) => OrderLine(
-                                  productId: item.productId,
-                                  name: item.name,
-                                  price: item.price,
-                                  quantity: item.quantity,
-                                ),
-                              )
-                              .toList();
-
-                          final order = await appState.placeOrder(
-                            items: items,
-                            storeName: 'Proveedor WAS-K',
-                            paymentMethod: '$_paymentFlow - $_paymentType',
-                            subtotal: subtotal,
-                            deliveryCost: delivery,
-                            discount: discount,
-                            deliveryNote: widget.deliveryInstruction,
-                            businessId: storeIds.first,
-                          );
-
-                          if (!mounted) {
-                            return;
-                          }
-
-                          setState(() {
-                            _isSubmitting = false;
-                          });
-
-                          if (order == null) {
-                            final message = appState.errorMessage ??
-                                'No se pudo crear el pedido.';
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(message)),
-                            );
-                            return;
-                          }
-
-                          if (!AppConfig.enableMocks) {
-                            await appState.loadOrders();
-                          }
-
-                          context.read<CartProvider>().clear();
-
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                                content: Text('Pedido creado con exito.')),
-                          );
-
-                          Navigator.pushNamedAndRemoveUntil(
-                            context,
-                            WaskRoutes.orders,
-                            (route) => false,
-                          );
-                        },
-                  child: Text(_isSubmitting ? 'Procesando...' : 'Pagar'),
+                const SizedBox(height: 10),
+                Text(
+                  _payment == PaymentMethod.cash
+                      ? 'Paga al repartidor. Si necesitas vuelto, indícalo en las notas.'
+                      : _payment == PaymentMethod.card
+                          ? 'El repartidor llevará POS para cobrar con tarjeta.'
+                          : 'Paga con ${PaymentMethod.label(_payment)} al recibir tu pedido.',
+                  style: const TextStyle(color: WaskColors.secondaryText, fontSize: 12.5),
                 ),
               ],
             ),
-    );
-  }
-}
-
-class _Section extends StatelessWidget {
-  const _Section({required this.title, required this.child});
-
-  final String title;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: WaskColors.surface,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 8),
-          child,
-        ],
-      ),
-    );
-  }
-}
-
-class _TotalRow extends StatelessWidget {
-  const _TotalRow(
-      {required this.label, required this.value, this.isTotal = false});
-
-  final String label;
-  final double value;
-  final bool isTotal;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                  fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500),
+          const SizedBox(height: 12),
+          SectionCard(
+            title: 'Notas para la entrega',
+            child: TextField(
+              controller: _notesController,
+              maxLines: 2,
+              maxLength: 300,
+              decoration: const InputDecoration(hintText: 'Ej: Tocar el timbre 402, vuelto de S/ 100'),
             ),
           ),
-          Text(
-            'S/ ${value.toStringAsFixed(2)}',
-            style: TextStyle(
-              color: isTotal ? WaskColors.energyOrange : Colors.white,
-              fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
+          const SizedBox(height: 12),
+          SectionCard(
+            title: 'Resumen · ${cart.shopName ?? ''}',
+            child: Column(
+              children: [
+                for (final item in cart.items)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      children: [
+                        Text('${item.quantity}×', style: const TextStyle(fontWeight: FontWeight.w700)),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(item.product.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        Text(money(item.lineTotal)),
+                      ],
+                    ),
+                  ),
+                const Divider(height: 20),
+                AmountRow(label: 'Subtotal', value: cart.subtotal),
+                AmountRow(label: 'Delivery', value: cart.deliveryFee, valueText: cart.deliveryFee == 0 ? 'Gratis' : null),
+                const Divider(height: 20),
+                AmountRow(label: 'Total a pagar', value: cart.total, bold: true),
+              ],
             ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Al confirmar, la tienda revisará tu pedido. Podrás cancelarlo sin costo hasta que la tienda lo acepte.',
+            style: TextStyle(color: Colors.white38, fontSize: 12),
           ),
         ],
       ),

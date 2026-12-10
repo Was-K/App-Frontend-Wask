@@ -1,76 +1,76 @@
 import '../../../core/network/api_client.dart';
 import '../../shared/models/app_models.dart';
 
+/// Pedidos para cliente y repartidor. Enviar SOLO los campos del DTO: el
+/// backend responde 400 ante cualquier campo extra (forbidNonWhitelisted).
 class OrdersService {
   OrdersService({required ApiClient apiClient}) : _apiClient = apiClient;
 
   final ApiClient _apiClient;
 
-  Future<List<OrderRecord>> getOrders() {
-    return _apiClient.get<List<OrderRecord>>(
-      '/orders',
-      parser: (data) => _parseList(data, OrderRecord.fromJson),
-    );
-  }
+  /// CUSTOMER: sus pedidos. DELIVERY: los asignados a él.
+  Future<List<Order>> getOrders() =>
+      _apiClient.get<List<Order>>('/orders', parser: _parseList);
 
-  /// Crea un pedido. [businessId] es la tienda a la que se compra.
-  /// El backend (CreateOrderDto) solo acepta businessId, items, notes y
-  /// deliveryAddress; enviar campos extra provoca 400 (forbidNonWhitelisted).
-  Future<OrderRecord> createOrder({
+  Future<Order> getOrder(String id) =>
+      _apiClient.get<Order>('/orders/$id', parser: _parseOne);
+
+  Future<Order> createOrder({
     required String businessId,
-    required List<OrderLine> items,
+    required List<({String productId, int quantity})> items,
+    required String paymentMethod,
+    required String deliveryAddress,
     String? notes,
-    String? deliveryAddress,
   }) {
-    return _apiClient.post<OrderRecord>(
+    return _apiClient.post<Order>(
       '/orders',
       body: {
         'businessId': businessId,
-        'items': items
-            .map((item) => {
-                  'productId': item.productId,
-                  'quantity': item.quantity,
-                })
-            .toList(),
-        if (notes != null && notes.isNotEmpty) 'notes': notes,
-        if (deliveryAddress != null && deliveryAddress.isNotEmpty)
-          'deliveryAddress': deliveryAddress,
+        'items': items.map((i) => {'productId': i.productId, 'quantity': i.quantity}).toList(),
+        'paymentMethod': paymentMethod,
+        'deliveryAddress': deliveryAddress,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
       },
-      parser: (data) => OrderRecord.fromJson(_asMap(data)),
+      parser: _parseOne,
     );
   }
 
-  Future<OrderRecord> updateOrderStatus({
-    required String orderId,
-    required String status,
-  }) {
-    return _apiClient.patch<OrderRecord>(
-      '/orders/$orderId/status',
-      body: {'status': status},
-      parser: (data) => OrderRecord.fromJson(_asMap(data)),
+  Future<Order> cancelOrder(String id, {String? reason}) {
+    return _apiClient.post<Order>(
+      '/orders/$id/cancel',
+      body: {if (reason != null && reason.isNotEmpty) 'reason': reason},
+      parser: _parseOne,
     );
   }
 
-  List<OrderRecord> _parseList(
-    dynamic data,
-    OrderRecord Function(Map<String, dynamic>) mapper,
-  ) {
-    if (data is List) {
-      return data.whereType<Map<String, dynamic>>().map(mapper).toList();
-    }
-    if (data is Map<String, dynamic>) {
-      final items = data['items'];
-      if (items is List) {
-        return items.whereType<Map<String, dynamic>>().map(mapper).toList();
-      }
-    }
-    return <OrderRecord>[];
+  // --- Repartidor ---
+
+  Future<List<Order>> getAvailableForDelivery() =>
+      _apiClient.get<List<Order>>('/orders/delivery/available', parser: _parseList);
+
+  Future<Order> acceptDelivery(String id) =>
+      _apiClient.post<Order>('/orders/$id/accept-delivery', parser: _parseOne);
+
+  Future<void> releaseDelivery(String id) =>
+      _apiClient.post<void>('/orders/$id/release-delivery', parser: (_) {});
+
+  /// SHIPPED = recogido en tienda, DELIVERED = entregado al cliente,
+  /// CANCELLED (desde SHIPPED, con [message] obligatorio) = no se pudo entregar.
+  Future<Order> updateStatus(String id, String status, {String? message}) {
+    return _apiClient.patch<Order>(
+      '/orders/$id/status',
+      body: {
+        'status': status,
+        if (message != null && message.trim().isNotEmpty) 'message': message.trim(),
+      },
+      parser: _parseOne,
+    );
   }
 
-  Map<String, dynamic> _asMap(dynamic data) {
-    if (data is Map<String, dynamic>) {
-      return data;
-    }
-    return <String, dynamic>{};
-  }
+  static List<Order> _parseList(dynamic data) => data is List
+      ? data.whereType<Map<String, dynamic>>().map(Order.fromJson).toList()
+      : <Order>[];
+
+  static Order _parseOne(dynamic data) =>
+      Order.fromJson(data is Map<String, dynamic> ? data : <String, dynamic>{});
 }

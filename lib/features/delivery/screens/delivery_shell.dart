@@ -339,7 +339,7 @@ class _AvailableCard extends StatelessWidget {
           _Stop(
             icon: Icons.location_on_rounded,
             color: WaskColors.energyOrange,
-            title: 'Entregar en',
+            title: 'Zona de entrega',
             subtitle: order.deliveryAddress ?? 'Sin dirección',
           ),
           if (order.items.isNotEmpty) ...[
